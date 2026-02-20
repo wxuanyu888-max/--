@@ -1,0 +1,15 @@
+# 跑得快强化学习AI依赖
+
+# 核心
+gymnasium>=0.29.0
+torch>=2.0.0
+numpy>=1.21.0
+
+# 强化学习
+stable-baselines3>=2.0.0
+
+# 可视化
+matplotlib>=3.5.0
+
+# 工具
+tqdm>=4.65.0
