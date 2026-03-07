@@ -14,7 +14,15 @@ from .card import (
 
 
 class Player:
-    """玩家"""
+    """
+    玩家类
+    
+    Attributes:
+        player_id: 玩家ID (0, 1, 2)
+        hand: 当前手牌列表
+        is_done: 是否已完成出牌（手牌已清空）
+        has_played: 本局是否已出过牌
+    """
 
     def __init__(self, player_id: int):
         self.player_id = player_id
@@ -23,11 +31,12 @@ class Player:
         self.has_played = False    # 本局是否已出牌
 
     def sort_hand(self):
-        """整理手牌"""
+        """整理手牌（按牌值排序）"""
         self.hand.sort(key=lambda c: (c.rank, c.suit))
 
     @property
     def num_cards(self) -> int:
+        """手牌数量"""
         return len(self.hand)
 
     @property
@@ -35,9 +44,31 @@ class Player:
         """是否报单（只剩1张牌）"""
         return len(self.hand) == 1
 
+    @property
+    def is_bao_shuang(self) -> bool:
+        """是否报双（只剩2张牌）"""
+        return len(self.hand) == 2
+
 
 class PaoDeKuaiGame:
-    """跑得快游戏引擎"""
+    """
+    跑得快游戏引擎
+    
+    核心接口：
+    - reset(): 初始化游戏
+    - get_valid_actions(): 获取合法出牌
+    - play_cards(): 执行出牌
+    - skip(): 跳过不出牌
+    - get_game_result(): 获取游戏结果
+    
+    Example:
+        >>> game = PaoDeKuaiGame(seed=42)
+        >>> hands, first_player = game.reset()
+        >>> valid_actions = game.get_valid_actions(0, is_last=False)
+        >>> success, error = game.play_cards(0, valid_actions[0])
+        >>> if game.game_done:
+        ...     result = game.get_game_result()
+    """
 
     def __init__(self, seed: Optional[int] = None):
         self.seed = seed
@@ -142,8 +173,9 @@ class PaoDeKuaiGame:
         # 报单必须出最大单张
         if player.is_bao_dan and valid_plays:
             max_rank = max(c.rank for c in hand)
+            # 报单时只能出单张牌，且必须是手中最大的那张
             valid_plays = [play for play in valid_plays
-                          if len(play) > 1 or play[0].rank == max_rank]
+                          if len(play) == 1 and play[0].rank == max_rank]
 
         return valid_plays
 
@@ -183,7 +215,7 @@ class PaoDeKuaiGame:
 
         # 3带X (仅最后一手)
         if is_last:
-            plays.extend(self._generate_triple_with(hand))
+            plays.extend(self._generate_triple_with(hand, is_last))
 
         # 4带X
         plays.extend(self._generate_quad_with(hand))
@@ -252,7 +284,7 @@ class PaoDeKuaiGame:
 
         return plays
 
-    def _generate_triple_with(self, hand: List[Card]) -> List[List[Card]]:
+    def _generate_triple_with(self, hand: List[Card], is_last: bool) -> List[List[Card]]:
         """生成3带X (仅最后一手)"""
         plays = []
         counter = Counter(c.rank for c in hand)
@@ -263,19 +295,21 @@ class PaoDeKuaiGame:
             remaining = [c for c in hand if c.rank != tr]
             remaining_counter = Counter(c.rank for c in remaining)
 
-            # 333
-            plays.append([c for c in hand if c.rank == tr][:3])
+            # 333 (仅最后一手)
+            if is_last:
+                plays.append([c for c in hand if c.rank == tr][:3])
 
-            # 3334
-            if remaining:
+            # 3334 (仅最后一手)
+            if is_last and remaining:
                 plays.append([c for c in hand if c.rank == tr][:3] + [remaining[0]])
 
-            # 33344
-            pair_ranks = [r for r, c in remaining_counter.items() if c >= 2]
-            for pr in pair_ranks:
-                if pr != tr:
-                    pair_cards = [c for c in remaining if c.rank == pr][:2]
-                    plays.append([c for c in hand if c.rank == tr][:3] + pair_cards)
+            # 33344 (仅最后一手)
+            if is_last:
+                pair_ranks = [r for r, c in remaining_counter.items() if c >= 2]
+                for pr in pair_ranks:
+                    if pr != tr:
+                        pair_cards = [c for c in remaining if c.rank == pr][:2]
+                        plays.append([c for c in hand if c.rank == tr][:3] + pair_cards)
 
         return plays
 
@@ -572,6 +606,8 @@ class PaoDeKuaiGame:
         # 检查是否出完
         if len(player.hand) == 0:
             player.is_done = True
+            # 检查游戏是否结束
+            self._check_game_end()
 
         # 出牌后获得出牌权
         self.turn_owner = player_id
@@ -591,11 +627,16 @@ class PaoDeKuaiGame:
         # 标记该玩家已在本轮操作
         self.round_acted[player_id] = True
 
+        # 先检查游戏是否已结束
+        self._check_game_end()
+        if self.game_done:
+            return True
+
         # 检查是否所有未完成的玩家都操作过
         active_players = [i for i in range(3) if not self.players[i].is_done]
 
-        # 如果只有一个活跃玩家，游戏应该快结束了
-        if len(active_players) == 1:
+        # 如果只有一个或零个活跃玩家，游戏即将结束
+        if len(active_players) <= 1:
             return True
 
         all_acted = all(self.round_acted[i] for i in active_players)
@@ -607,6 +648,13 @@ class PaoDeKuaiGame:
             self.round_acted[self.turn_owner] = True
             self.current_player = self.turn_owner
             self.round_num += 1
+        else:
+            # 继续寻找下一个未操作的玩家
+            for i in range(1, 4):
+                next_id = (player_id + i) % 3
+                if not self.players[next_id].is_done and not self.round_acted[next_id]:
+                    self.current_player = next_id
+                    break
 
         return True
 
@@ -663,13 +711,14 @@ class PaoDeKuaiGame:
 
             remaining = len(player.hand)
             if remaining > 0:
-                penalty = (remaining + 1) // 2  # 向上取整
+                # 剩余牌数即为扣分（剩1张扣1分，剩2张扣2分）
+                penalty = remaining
                 self.scores[winner_id] += penalty
                 self.scores[i] -= penalty
 
-        # 关一家奖励
+        # 关一家奖励：非赢家中有人从未出过牌，则该玩家被关，赢家获得15分
         for i, player in enumerate(self.players):
-            if not player.has_played and i != winner_id:
+            if i != winner_id and not player.has_played:
                 self.scores[winner_id] += 15
                 self.scores[i] -= 15
 

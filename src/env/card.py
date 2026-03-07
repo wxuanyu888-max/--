@@ -156,10 +156,19 @@ def analyze_hand(cards: List[Card], is_last: bool = False) -> Optional[HandType]
             return result
 
     # 3. 飞机 (6+张) - 必须在连对之前检查
-    if num_cards >= 6 and 3 in ranks_by_count and len(ranks_by_count[3]) >= 2:
-        result = _analyze_plane(cards, counter, is_last)
-        if result:
-            return result
+    # 需要先检查是否有连续的三张牌
+    if num_cards >= 6 and 3 in ranks_by_count:
+        # 检查是否有至少2个连续的三张牌
+        triple_ranks = sorted(ranks_by_count[3])
+        has_consecutive = False
+        for i in range(len(triple_ranks) - 1):
+            if triple_ranks[i + 1] - triple_ranks[i] == 1:
+                has_consecutive = True
+                break
+        if has_consecutive:
+            result = _analyze_plane(cards, counter, is_last)
+            if result:
+                return result
 
     # 4. 连对 (4+张，每对2张)
     if num_cards >= 4:

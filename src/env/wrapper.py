@@ -8,7 +8,7 @@ import numpy as np
 from typing import Optional, Tuple, Dict, List
 
 from .game import PaoDeKuaiGame
-from .card import Card, Rank, CardType, PlayedCards, NUM_RANKS
+from .card import Card, Rank, CardType, NUM_RANKS
 
 
 class PaoDeKuaiEnv(gym.Env):
@@ -53,13 +53,27 @@ class PaoDeKuaiEnv(gym.Env):
         is_last_play = len(player.hand) == 0
 
         valid_actions = self.game.get_valid_actions(self.current_player_id, is_last_play)
+        num_valid = len(valid_actions)
 
-        # 映射action index到实际出牌
-        if action < len(valid_actions):
+        # 映射action index到实际出牌或跳过
+        # action < num_valid: 出牌
+        # action == num_valid: 跳过（当没有合法出牌时）或正常跳过
+        is_skip = False
+        if action < num_valid:
             cards = valid_actions[action]
             success, error = self.game.play_cards(self.current_player_id, cards)
+        elif action == num_valid and num_valid == 0:
+            # 没有合法出牌时，必须跳过
+            is_skip = True
+            self.game.skip(self.current_player_id)
+            success, error = True, ""
+        elif action == num_valid and num_valid > 0:
+            # 有合法出牌但选择跳过
+            is_skip = True
+            self.game.skip(self.current_player_id)
+            success, error = True, ""
         else:
-            # 无效动作，跳过
+            # 无效动作
             success = False
             error = "无效动作"
 
@@ -67,28 +81,32 @@ class PaoDeKuaiEnv(gym.Env):
         reward = 0
         action_cards = []  # 保存实际出的牌
         if success:
-            # 出牌奖励（鼓励出牌）
-            reward = 0.01
-            action_cards = cards
+            if is_skip:
+                # 跳过动作：小惩罚，因为没有出牌
+                reward = -0.001
+            else:
+                # 出牌奖励（鼓励出牌）
+                reward = 0.01
+                action_cards = cards
 
-            # 检查是否出完
-            if len(player.hand) == 0:
-                # 游戏结束，计算得分
-                result = self.game.get_game_result()
-                if result:
-                    # 赢家得正分，输家得负分
-                    reward = result["scores"][self.current_player_id]
+                # 检查是否出完
+                if len(player.hand) == 0:
+                    # 游戏结束，计算得分
+                    result = self.game.get_game_result()
+                    if result:
+                        # 赢家得正分，输家得负分
+                        reward = result["scores"][self.current_player_id]
 
-            # 检查炸弹（从valid_actions判断）
-            if success and action < len(valid_actions):
-                cards = valid_actions[action]
-                if len(cards) >= 4:
-                    counter = {}
-                    for c in cards:
-                        counter[c.rank] = counter.get(c.rank, 0) + 1
-                    if 4 in counter.values():
-                        # 炸弹奖励
-                        reward += 10
+                # 检查炸弹（从valid_actions判断）
+                if action < num_valid:
+                    cards = valid_actions[action]
+                    if len(cards) >= 4:
+                        counter = {}
+                        for c in cards:
+                            counter[c.rank] = counter.get(c.rank, 0) + 1
+                        if 4 in counter.values():
+                            # 炸弹奖励
+                            reward += 10
 
         # 保存当前出牌玩家的信息（在切换玩家之前）
         current_player_id = self.current_player_id
@@ -97,7 +115,11 @@ class PaoDeKuaiEnv(gym.Env):
         last_play_info = self.game.last_play
 
         # 切换玩家
-        self.game.next_player()
+        # 如果是跳过，skip方法已经处理了切换
+        # 如果是出牌，需要手动切换
+        if not is_skip and success:
+            self.game.next_player()
+        self.current_player_id = self.game.current_player
 
         # 检查游戏是否结束
         done = self.game.game_done
@@ -113,8 +135,20 @@ class PaoDeKuaiEnv(gym.Env):
             next_player = self.game.players[self.game.current_player]
             is_last = len(next_player.hand) == 0
             next_valid_actions = self.game.get_valid_actions(self.game.current_player, is_last)
+            # 如果有合法出牌动作，动作数为len(valid_actions) + 1（包含跳过）
+            # 如果没有合法出牌动作，动作数为1（只有跳过）
+            if next_valid_actions:
+                next_valid_actions_count = len(next_valid_actions) + 1
+            else:
+                next_valid_actions_count = 1
         else:
-            next_valid_actions = 0
+            next_valid_actions = []
+            next_valid_actions_count = 0
+
+        # 获取下一个玩家的合法动作数量（包含跳过选项）
+        next_hand_size = 0 if done else len(self.game.players[self.game.current_player].hand)
+        next_is_last = next_hand_size == 0
+        valid_actions_count = next_valid_actions_count if not done else 0
 
         info = {
             "player_id": current_player_id,  # 出牌的玩家
@@ -125,6 +159,8 @@ class PaoDeKuaiEnv(gym.Env):
             "action_cards": action_cards,  # 实际出的牌
             "last_play": last_play_info,  # 出的牌型
             "next_player_id": self.game.current_player if not done else None,  # 下一个出牌玩家
+            "next_hand_size": next_hand_size,
+            "valid_actions": valid_actions_count,  # 当前玩家的合法动作数
             "next_valid_actions": next_valid_actions,  # 下一个玩家的合法动作数
             "game_done": done,
         }
@@ -171,7 +207,7 @@ class PaoDeKuaiEnv(gym.Env):
             # 主牌值
             offset2 = offset + 15
             if self.game.last_play.rank:
-                obs[offset2 + self.game.last_play.rank_index] = 1.0 if self.game.last_play.rank else 0
+                obs[offset2 + self.game.last_play.rank.value - 3] = 1.0
 
             # 牌数
             offset3 = offset + 30
@@ -236,10 +272,7 @@ class PaoDeKuaiEnv(gym.Env):
         pass
 
 
-# 为了方便训练，创建向量化环境
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-
-
+# 为了方便训练，创建向量化环境（延迟导入以避免torch依赖问题）
 def make_env():
     """创建单个环境"""
     def _init():
@@ -250,4 +283,5 @@ def make_env():
 
 def get_vec_env(n_envs: int = 1):
     """获取向量化环境"""
+    from stable_baselines3.common.vec_env import DummyVecEnv
     return DummyVecEnv([make_env() for _ in range(n_envs)])
